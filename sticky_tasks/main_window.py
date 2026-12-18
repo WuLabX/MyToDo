@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import (
     Qt, QEvent, QSize, QPoint, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
-    QTimer,
+    QTimer, QRect, QVariantAnimation,
 )
 from PySide6.QtGui import (
     QCursor, QPixmap, QPainter, QPainterPath, QColor, QIcon, QFont, QPen,
@@ -504,11 +504,12 @@ class MainWindow(QWidget):
         self._edge_watch_ready = True
         self._dock_edge = None
         self._dock_origin = None
-        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide = QVariantAnimation(self)
+        self._slide.valueChanged.connect(self._slide_frame)
         self._slide.setDuration(165)
         self._slide.finished.connect(self._slide_finished)
         self._dock_timer = QTimer(self)
-        self._dock_timer.setInterval(80)
+        self._dock_timer.setInterval(25)
         self._dock_timer.timeout.connect(self._check_edge)
         self._leave_timer = QTimer(self)
         self._leave_timer.setSingleShot(True)
@@ -1450,6 +1451,7 @@ class MainWindow(QWidget):
         self._leave_timer.stop()
         self._dock_timer.stop()
         self._slide.stop()
+        self.clearMask()
         self._dock_edge = None
         if self._dock_origin is not None:
             self.move(self._dock_origin)
@@ -1543,47 +1545,76 @@ class MainWindow(QWidget):
                        for row in self._active_items.values())):
             self._leave_timer.start(350)
             return
-        screen = self.screen().geometry()
-        gaps = (rect.left() - screen.left(), screen.right() - rect.right(),
-                rect.top() - screen.top(), screen.bottom() - rect.bottom())
-        self._dock_edge = gaps.index(min(gaps))
+        # 动画过程中 Qt 可能重新分配屏幕，只在收起前判断一次归属。
+        screen = QApplication.screenAt(rect.center()) or self.screen()
         self._dock_origin = self.pos()
-        x, y = self.x(), self.y()
-        self._offscreen = (
-            QPoint(screen.left() - self.width(), y), QPoint(screen.right() + 1, y),
-            QPoint(x, screen.top() - self.height()), QPoint(x, screen.bottom() + 1),
-        )[self._dock_edge]
+        self._dock_edge, self._hotspot, self._dock_end = self._dock_geometry(
+            rect, screen.geometry()
+        )
         self._slide.setEasingCurve(QEasingCurve.InCubic)
-        self._slide.setStartValue(self._dock_origin)
-        self._slide.setEndValue(self._offscreen)
+        self._slide.setStartValue(0.0)
+        self._slide.setEndValue(1.0)
         self._slide.start()
 
-    def _slide_finished(self):
-        if self._dock_edge is None:
-            self._dock_origin = None
+    @staticmethod
+    def _dock_geometry(rect, screen):
+        gaps = (rect.left() - screen.left(), screen.right() - rect.right(),
+                rect.top() - screen.top(), screen.bottom() - rect.bottom())
+        edge = gaps.index(min(gaps))
+        # 在原屏幕内贴边，热区只占窗口投影所在的 3 个逻辑像素。
+        end = QRect(rect)
+        if edge == 0:
+            end.moveLeft(screen.left())
+        elif edge == 1:
+            end.moveRight(screen.right())
+        elif edge == 2:
+            end.moveTop(screen.top())
+        else:
+            end.moveBottom(screen.bottom())
+        strip = QRect(end)
+        if edge == 0:
+            strip.setWidth(3)
+        elif edge == 1:
+            strip.setLeft(screen.right() - 2)
+        elif edge == 2:
+            strip.setHeight(3)
+        else:
+            strip.setTop(screen.bottom() - 2)
+        return edge, strip.intersected(screen), end.topLeft()
+
+    def _slide_frame(self, fraction):
+        if self._dock_origin is None:
             return
-        # 隐藏后将窗口移回原屏幕，避免在多显示器上监听错边缘。
-        self.hide()
-        self.move(self._dock_origin)
-        self._dock_timer.start()
+        # 只移动到屏幕内沿，再裁掉逐渐收起的部分，避免穿过双屏接缝。
+        self.move(self._dock_origin + (self._dock_end - self._dock_origin) * fraction)
+        clip = self.rect()
+        dx = round((self.width() - 1) * fraction)
+        dy = round((self.height() - 1) * fraction)
+        clip.adjust(*((0, 0, -dx, 0), (dx, 0, 0, 0),
+                      (0, 0, 0, -dy), (0, dy, 0, 0))[self._dock_edge])
+        self.setMask(clip)
+
+    def _slide_finished(self):
+        if self._slide.endValue() == 0.0:
+            self._dock_origin = None
+            self._dock_edge = None
+        else:
+            self.hide()
+            self.move(self._dock_origin)
+            self._dock_timer.start()
+        self.clearMask()
 
     def _check_edge(self):
-        screen = self.screen().geometry()
-        pos = QCursor.pos()
-        if not screen.contains(pos) or self._dock_edge is None:
+        if self._dock_edge is None or not self._hotspot.contains(QCursor.pos()):
             return
-        distances = (pos.x() - screen.left(), screen.right() - pos.x(),
-                     pos.y() - screen.top(), screen.bottom() - pos.y())
-        if distances[self._dock_edge] <= 2:
-            self._dock_timer.stop()
-            self._dock_edge = None
-            self.move(self._offscreen)
-            self.show()
-            self.raise_()
-            self._slide.setStartValue(self._offscreen)
-            self._slide.setEndValue(self._dock_origin)
-            self._slide.setEasingCurve(QEasingCurve.OutCubic)
-            self._slide.start()
+        self._dock_timer.stop()
+        self._slide.setStartValue(1.0)
+        self._slide.setEndValue(0.0)
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide_frame(1.0)
+        self.show()
+        self.raise_()
+        self._slide.start()
 
     def leaveEvent(self, event):
         super().leaveEvent(event)

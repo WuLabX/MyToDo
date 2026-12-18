@@ -293,7 +293,7 @@ class TaskItem(QWidget):
     drag_finished = Signal(str)
 
     _LABEL_PAGE, _EDIT_PAGE = 0, 1
-    LONG_PRESS_MS = 450
+    LONG_PRESS_MS = 300
 
     def __init__(self, task):
         super().__init__()
@@ -352,8 +352,7 @@ class TaskItem(QWidget):
         self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.label.setMinimumWidth(0)
         self.label.setMaximumWidth(16777215)
-        self.label.setCursor(QCursor(Qt.IBeamCursor))
-        self.label.installEventFilter(self)
+        self.setCursor(Qt.PointingHandCursor)
 
         self.edit = None  # 懒创建,见 _ensure_edit()
 
@@ -368,6 +367,9 @@ class TaskItem(QWidget):
         self.time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.time_label.setTextFormat(Qt.PlainText)
         self.content.addWidget(self.time_label)
+        self._drag_surfaces = (self, self.stack, self.label, self.time_label)
+        for surface in self._drag_surfaces:
+            surface.installEventFilter(self)
         self.calendar = CalendarButton()
         self.calendar.setToolTip("设置时间" if get_language() == "zh" else "Schedule")
         self.calendar.clicked.connect(self.edit_schedule)
@@ -571,6 +573,7 @@ class TaskItem(QWidget):
         edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         edit.setMinimumWidth(0)
         edit.setFixedHeight(edit.fontMetrics().lineSpacing() + 14)
+        edit.viewport().setCursor(Qt.IBeamCursor)
         edit.installEventFilter(self)
         edit.textChanged.connect(self._fit_edit_height)
         self.stack.addWidget(edit)
@@ -740,7 +743,7 @@ class TaskItem(QWidget):
             self._schedule_fit_height()
 
     def eventFilter(self, obj, event):
-        if obj is self.label:
+        if obj in self._drag_surfaces and self.stack.currentIndex() == self._LABEL_PAGE:
             et = event.type()
             if et == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
                 self._cancel_drag_gesture()
@@ -760,8 +763,9 @@ class TaskItem(QWidget):
                     self.drag_moved.emit(self.task.id, global_pos)
                     return True
                 distance = (global_pos - self._press_global_pos).manhattanLength()
-                if distance > QApplication.startDragDistance():
-                    self._cancel_drag_gesture()
+                if event.buttons() & Qt.LeftButton and distance >= QApplication.startDragDistance():
+                    self._activate_drag()
+                    self.drag_moved.emit(self.task.id, global_pos)
                 return True
             if et == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
                 if self._press_global_pos is not None or self._dragging:
@@ -786,7 +790,8 @@ class TaskItem(QWidget):
         if self._press_global_pos is None:
             return
         self._dragging = True
-        self.label.setCursor(QCursor(Qt.ClosedHandCursor))
+        self._long_press_timer.stop()
+        self.setCursor(Qt.ArrowCursor)
         self.drag_started.emit(self.task.id, self._press_global_pos)
         self.update()
 
@@ -798,7 +803,7 @@ class TaskItem(QWidget):
         was_dragging = self._dragging
         self._dragging = False
         self._cancel_drag_gesture()
-        self.label.setCursor(QCursor(Qt.IBeamCursor))
+        self.setCursor(Qt.PointingHandCursor)
         self.update()
         if was_dragging:
             self.drag_finished.emit(self.task.id)

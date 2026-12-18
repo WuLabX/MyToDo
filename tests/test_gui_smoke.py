@@ -167,6 +167,9 @@ def test_pin_prevents_retraction_and_edge_wakes(app, tmp_path, monkeypatch):
     assert not w.isVisible()
     pos = screen.topLeft()
     w._check_edge()
+    assert not w.isVisible()
+    pos = QPoint(screen.left(), origin.y() + 40)
+    w._check_edge()
     QTest.qWait(220)
     assert w.isVisible() and not w._dock_timer.isActive()
     assert w.pos() == origin
@@ -1926,4 +1929,41 @@ def test_long_press_moves_collapsed_subtree_and_persists(app, tmp_path):
         third.id, child.id, other.id,
     ]
     assert [t.id for t in saved.visible_active()] == [parent.id, other.id, child.id, target.id]
+    w.hide()
+
+
+@pytest.mark.parametrize("left", [-1920, 0, 1920])
+def test_dock_stays_on_source_display(left):
+    from PySide6.QtCore import QRect
+    screen = QRect(left, 0, 1920, 1080)
+    rect = QRect(screen.right() - 330, 170, 320, 460)
+    edge, strip, end = MainWindow._dock_geometry(rect, screen)
+    assert edge == 1
+    assert screen.contains(rect.translated(end - rect.topLeft()))
+    assert strip == QRect(screen.right() - 2, 170, 3, 460)
+    assert not strip.contains(screen.topRight())
+    assert not strip.contains(QPoint(screen.right() + 1, 200))
+
+
+@pytest.mark.parametrize("top", [0, 620])
+def test_vertical_dock_only_reacts_along_window_width(top):
+    from PySide6.QtCore import QRect
+    screen = QRect(0, 0, 1920, 1080)
+    edge, strip, end = MainWindow._dock_geometry(QRect(600, top, 320, 460), screen)
+    assert edge == (2 if top == 0 else 3)
+    assert strip == QRect(600, 0 if top == 0 else 1077, 320, 3)
+
+
+def test_row_drag_and_edit_cursors(app, tmp_path):
+    store, w, parent, child, other = _tree_window(tmp_path)
+    row = w._active_items[child.id]
+    assert row.label.cursor().shape() == Qt.PointingHandCursor
+    pos = QPoint(32, 3)
+    QTest.mousePress(row, Qt.LeftButton, pos=pos)
+    QTest.qWait(row.LONG_PRESS_MS + 50)
+    assert row._dragging and row.label.cursor().shape() == Qt.ArrowCursor
+    QTest.mouseRelease(row, Qt.LeftButton, pos=pos)
+    assert not row._dragging
+    QTest.mouseDClick(row.label, Qt.LeftButton)
+    assert row.edit.viewport().cursor().shape() == Qt.IBeamCursor
     w.hide()
