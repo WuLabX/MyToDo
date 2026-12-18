@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
 )
 from PySide6.QtCore import (
-    Qt, QEvent, QSize, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
+    Qt, QEvent, QSize, QPoint, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
     QTimer,
 )
 from PySide6.QtGui import (
@@ -19,7 +19,7 @@ from PySide6.QtGui import (
 
 from . import APP_NAME
 from .i18n import t
-from .task_store import TaskStore
+from .task_store import TaskStore, MAX_DEPTH
 from .task_item import TaskItem
 from .completed_panel import CompletedPanel
 from .app_paths import SETTINGS_FILE
@@ -197,67 +197,6 @@ def _on_segment(a: QPointF, b: QPointF, dist: float) -> QPointF:
 
 
 
-class LockButton(QWidget):
-    toggled = Signal(bool)
-
-    def __init__(self, locked=False, parent=None):
-        super().__init__(parent)
-        self._locked = locked
-        self._color = QColor("#8e9099")
-        self._sync_tooltip()
-
-    def set_theme(self, theme: Theme):
-        self._color = theme.icon_color
-        self.update()
-
-    def set_locked(self, locked):
-        self._locked = locked
-        self._sync_tooltip()
-        self.update()
-
-    def _sync_tooltip(self):
-        action = t("main.lock_action_on") if self._locked else t("main.lock_action_off")
-        self.setToolTip(t("main.lock_tooltip", action=action))
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        locked = self._locked
-        color = self._color
-        pen = QPen(color, 1.7)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-
-        # 锁体:两态位置、尺寸完全一致
-        body = QRectF(6.5, 14.0, 15.0, 10.5)
-        p.drawRoundedRect(body, 2.5, 2.5)
-
-        # 锁孔:圆点 + 短竖槽
-        p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        p.drawEllipse(QPointF(14.0, 18.3), 1.4, 1.4)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(pen)
-        p.drawLine(QPointF(14.0, 20.1), QPointF(14.0, 21.8))
-
-        # 锁梁:锁上=居中扣在锁体上;开锁=整体向右平移错开锁体。
-        # (真实挂锁是锁梁绕腿轴前后甩开的三维动作,二维图标画不出深度旋转,
-        #  用左右平移来表现这个"甩出"——锁梁错开锁体即表示已开。)
-        shift = 0.0 if locked else 5.0
-        shackle = QPainterPath()
-        shackle.moveTo(10.0 + shift, 14.0)
-        shackle.lineTo(10.0 + shift, 10.2)
-        shackle.arcTo(QRectF(10.0 + shift, 6.2, 8.0, 8.0), 180.0, -180.0)
-        shackle.lineTo(18.0 + shift, 14.0)
-        p.drawPath(shackle)
-        p.end()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.toggled.emit(not self._locked)
-
 class PinButton(QWidget):
     """图钉按钮:置顶/取消置顶。置顶态竖立并高亮,未置顶倾斜置灰。"""
     toggled = Signal(bool)
@@ -375,7 +314,7 @@ class EyeButton(QWidget):
             self.toggled.emit(not self._hidden)
 
 class HeaderBar(QFrame):
-    """上方栏:标题、锁头、空白拖动区域及右键菜单。"""
+    """上方栏:标题、图钉、空白拖动区域及右键菜单。"""
 
     def __init__(self, window):
         super().__init__()
@@ -384,7 +323,6 @@ class HeaderBar(QFrame):
         hl = QHBoxLayout(self)
         hl.setContentsMargins(16, 6, 12, 6)
         hl.setSpacing(7)
-        # 固定高度:锁头隐藏(锁定+鼠标移出)时顶部栏不塌缩
         self.setFixedHeight(6 + 28 + 6)
 
         self.title_label = QLabel("JUST DO IT.")
@@ -392,7 +330,7 @@ class HeaderBar(QFrame):
         hl.addWidget(self.title_label)
         hl.addStretch()
 
-        # 图钉:置顶/取消置顶;眼睛:隐藏/显示任务文本;都在锁头左侧
+        # 图钉:置顶/取消置顶;眼睛:隐藏/显示任务文本
         self.pin_btn = PinButton(parent=self)
         self.pin_btn.setFixedSize(28, 28)
         self.pin_btn.setCursor(QCursor(Qt.PointingHandCursor))
@@ -405,17 +343,8 @@ class HeaderBar(QFrame):
         self.eye_btn.toggled.connect(lambda h: window.set_text_hidden(h))
         hl.addWidget(self.eye_btn)
 
-        # 锁头:锁定/解锁窗口(提示文案随状态切换)
-        self.lock_btn = LockButton(parent=self)
-        self.lock_btn.setFixedSize(28, 28)
-        self.lock_btn.setCursor(QCursor(Qt.PointingHandCursor))
-        self.lock_btn.toggled.connect(lambda locked: window.set_locked(locked))
-        hl.addWidget(self.lock_btn)
 
     def contextMenuEvent(self, event):
-        # 锁定态下右键菜单不响应(解锁走锁头点击)
-        if self._window._locked:
-            return
         self._window.show_header_menu(event.globalPos())
 
 
@@ -428,7 +357,6 @@ class MainWindow(QWidget):
         self.theme = self.settings.to_theme()
         self._drag_pos = None
         self._active_items = {}  # task_id -> TaskItem
-        self._locked = False
         self.tray = None                # TrayManager 实例,由 main.py 注入
         self._can_hide_to_tray = False  # 托盘可用 → 关闭即隐藏(而不是退出)
         self._taskbar_hidden = False    # 任务栏按钮是否已摘除
@@ -483,7 +411,7 @@ class MainWindow(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
 
-        # ---- 标题栏(加号 + 锁头横向排列;空白处可拖动窗口,右键退出/解锁)----
+        # ---- 标题栏(图钉和隐私按钮横向排列;空白处可拖动窗口,右键退出)----
         self.header = HeaderBar(self)
         # 图钉按钮初始状态跟随持久化设置
         self.header.pin_btn.set_pinned(self.settings.always_on_top)
@@ -570,12 +498,21 @@ class MainWindow(QWidget):
 
         self._new_shortcut = QShortcut(QKeySequence("Ctrl+N"), self)
         self._new_shortcut.activated.connect(self.add_task)
-        self._lock_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
-        self._lock_shortcut.activated.connect(self.toggle_locked)
 
         # 让边缘缩放对"可见深色块边缘"生效:给容器及所有子控件开鼠标追踪 + 事件过滤
         self._install_edge_watch(self.container)
         self._edge_watch_ready = True
+        self._dock_edge = None
+        self._dock_origin = None
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(165)
+        self._slide.finished.connect(self._slide_finished)
+        self._dock_timer = QTimer(self)
+        self._dock_timer.setInterval(80)
+        self._dock_timer.timeout.connect(self._check_edge)
+        self._leave_timer = QTimer(self)
+        self._leave_timer.setSingleShot(True)
+        self._leave_timer.timeout.connect(self._retract)
 
     # ---- 边缘缩放:让 container 及子控件把鼠标事件转给窗口做边缘检测 ----
     def _watch_widget(self, w):
@@ -591,7 +528,7 @@ class MainWindow(QWidget):
     def eventFilter(self, obj, event):
         et = event.type()
         # footer 图标颜色随主题:hover 提亮
-        if obj is self.footer_btn and not self._locked:
+        if obj is self.footer_btn:
             if et == QEvent.Enter:
                 self.footer_btn.setIcon(
                     QIcon(self._chevron_pixmap(self._chevron_dir(), color=self.theme.icon_hover_color)))
@@ -725,6 +662,7 @@ class MainWindow(QWidget):
         item.text_changed.connect(self.on_text_changed)
         item.delete_requested.connect(self.on_delete)
         item.collapse_toggled.connect(self.on_toggle_collapse)
+        item.schedule_changed.connect(self.store.save)
         item.subtask_requested.connect(self.on_add_subtask)
         item.drag_started.connect(self._on_task_drag_started)
         item.drag_moved.connect(self._on_task_drag_moved)
@@ -771,13 +709,12 @@ class MainWindow(QWidget):
         for task in tasks:
             item = self._active_items[task.id]
             children = self.store.active_children(task.id)
-            parent = self.store.get(task.parent_id) if task.parent_id else None
             item.set_tree_state(
-                1 if task.parent_id else 0,
+                task.level,
                 bool(children),
                 task.collapsed,
             )
-            item.setVisible(not (parent is not None and parent.collapsed))
+            item.setVisible(not any(p.collapsed for p in self.store.ancestors(task)))
         self.list_layout.activate()
         self._update_empty_hint()
 
@@ -797,8 +734,6 @@ class MainWindow(QWidget):
 
     # ---- 操作 ----
     def add_task(self):
-        if self._locked:
-            return
         task = self.store.add("")
         self._add_item_widget(task, focus=True)
         self._sync_tree()
@@ -832,19 +767,15 @@ class MainWindow(QWidget):
 
     # ---- 层级操作 ----
     def on_toggle_collapse(self, task_id):
-        if self._locked:
-            return
         if self.store.toggle_collapse(task_id) is None:
             return
         self._sync_tree()
 
     def on_add_subtask(self, task_id):
         """行尾加号:给这条任务新建子项,并直接进入编辑。"""
-        if self._locked:
-            return
         parent = self.store.get(task_id)
-        if parent is None or parent.parent_id:
-            return      # 只支持两层
+        if parent is None or parent.level >= MAX_DEPTH - 1:
+            return
         task = self.store.add("", parent_id=task_id)
         self._sync_tree()
         item = self._active_items.get(task.id)
@@ -871,7 +802,7 @@ class MainWindow(QWidget):
         ]
 
     def _on_task_drag_started(self, task_id, global_pos):
-        if self._locked or task_id not in self._active_items:
+        if task_id not in self._active_items:
             return
         self._dragged_task_id = task_id
         self._task_drag_global_pos = global_pos
@@ -890,7 +821,7 @@ class MainWindow(QWidget):
         if dragged_id is None:
             return []
         block = []
-        for task in [self.store.get(dragged_id)] + self.store.children_of(dragged_id):
+        for task in [self.store.get(dragged_id)] + self.store.descendants(dragged_id):
             if task is None:
                 continue
             item = self._active_items.get(task.id)
@@ -915,20 +846,18 @@ class MainWindow(QWidget):
                 break
         if boundary < len(visible):
             anchor = visible[boundary]
-            level = 1 if anchor.task.parent_id else 0
-        elif visible:
-            anchor = None
-            level = 1 if visible[-1].task.parent_id else 0
+            level = anchor.level
         else:
-            anchor, level = None, 0
-        # 带子项的块只能在顶层移动:落到子项区就改插到该组之前(或列表末尾)
-        if level > 0 and len(block) > 1:
-            level = 0
-            if anchor is not None:
-                group_id = anchor.task.parent_id
-                anchor = next(
-                    (item for item in visible if item.task.id == group_id), None
-                )
+            anchor = None
+            level = visible[-1].level if visible else 0
+        # 整组移动时保持相对缩进，空间不足则移到对应祖先前。
+        height = max(row.level for row in block) - block[0].level
+        limit = MAX_DEPTH - 1 - height
+        if level > limit:
+            level = limit
+            if anchor:
+                anchor = next(row for row in reversed(visible[:boundary])
+                              if row.level == level)
         return anchor, level
 
     def _reorder_dragged_task(self, global_pos):
@@ -955,7 +884,9 @@ class MainWindow(QWidget):
         for offset, widget in enumerate(block):
             self.list_layout.insertWidget(insert_at + offset, widget)
         self.list_layout.activate()
-        dragged.set_level(level)
+        shift = level - dragged.level
+        for row in block:
+            row.set_level(row.level + shift)
         # 标志必须"一旦变过就保持":真实拖动是一小步一小步移动的,最后几步
         # 往往不改变顺序,若每次都覆盖成 False,松手时就会丢掉整次拖动。
         if self._drag_signature() != before:
@@ -1247,11 +1178,12 @@ class MainWindow(QWidget):
     def _snapshot_geometry(self):
         """把当前窗口位置/大小写入 settings(展开态折算回折叠态)。"""
         saved_height = self.height()
-        saved_y = self.y()
+        origin = self._dock_origin if self._dock_origin is not None else self.pos()
+        saved_y = origin.y()
         if self._completed_expanded:
             saved_height = max(MIN_H, saved_height - self._expanded_panel_h)
             saved_y += self._panel_lift
-        self.settings.window_x = self.x()
+        self.settings.window_x = origin.x()
         self.settings.window_y = saved_y
         self.settings.window_width = self.width()
         self.settings.window_height = saved_height
@@ -1285,8 +1217,6 @@ class MainWindow(QWidget):
         self.container.setStyleSheet(build_qss(t))
         # 全局字体
         self.setFont(QFont(t.font_family, 10))
-        # 锁头
-        self.header.lock_btn.set_theme(t)
         # 图钉与眼睛
         self.header.pin_btn.set_theme(t)
         self.header.eye_btn.set_theme(t)
@@ -1304,33 +1234,6 @@ class MainWindow(QWidget):
         self._fade_key = None
         # 边缘虚化重画
         self.update()
-
-    # ---- 锁定/解锁 ----
-    def set_locked(self, locked):
-        self._locked = locked
-        # 锁头位置固定在右上角;锁上时先显示,鼠标移出窗口再隐藏(见 leaveEvent)
-        self.header.lock_btn.set_locked(locked)
-        for btn in self._header_icon_btns():
-            btn.setVisible(True)
-        self._inline_add_btn.setVisible(not locked)
-        self.footer_bar.setVisible(not locked)
-        self.scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarAlwaysOff if locked else Qt.ScrollBarAsNeeded,
-        )
-        if locked and self._completed_expanded:
-            self.toggle_completed()  # 锁定时收起已完成面板
-        for item in list(self._active_items.values()):
-            item.set_locked(locked)
-
-    def unlock(self):
-        self.set_locked(False)
-
-    def toggle_locked(self):
-        self.set_locked(not self._locked)
-
-    def _header_icon_btns(self):
-        """顶部栏右侧图标按钮组(锁定态下随鼠标进出统一显隐)。"""
-        return (self.header.pin_btn, self.header.eye_btn, self.header.lock_btn)
 
     # ---- 图钉置顶 ----
     def _apply_topmost_native(self, pinned):
@@ -1380,6 +1283,10 @@ class MainWindow(QWidget):
         Windows 上直接走原生 SetWindowPos 改 z-order,避免
         setWindowFlags 重建窗口导致的整界面闪烁;非 Windows 退回重建方式。
         """
+        if pinned:
+            self._leave_timer.stop()
+            if self._dock_origin is not None:
+                self.wake()
         self.settings.always_on_top = pinned
         self._always_on_top = pinned
         self.header.pin_btn.set_pinned(pinned)
@@ -1417,7 +1324,7 @@ class MainWindow(QWidget):
         self.set_text_hidden(not self._text_hidden)
 
     def show_header_menu(self, global_pos):
-        """上方栏右键菜单(锁定态不弹,见 HeaderBar)。
+        """上方栏右键菜单。
 
         任务栏按钮摘掉后 showMinimized 会让窗口再也找不回来,
         改为隐藏到托盘。
@@ -1432,8 +1339,6 @@ class MainWindow(QWidget):
 
     # ---- 边缘 8 方向 resize ----
     def _edge(self, pos):
-        if self._locked:          # 锁定后不允许调整窗口大小
-            return None
         x, y = pos.x(), pos.y()
         w, h = self.width(), self.height()
         # 角:用更大的 CORNER 范围优先判定,便于命中对角缩放
@@ -1542,6 +1447,13 @@ class MainWindow(QWidget):
 
     def wake(self):
         """从托盘或第二个实例唤起窗口。"""
+        self._leave_timer.stop()
+        self._dock_timer.stop()
+        self._slide.stop()
+        self._dock_edge = None
+        if self._dock_origin is not None:
+            self.move(self._dock_origin)
+            self._dock_origin = None
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1613,20 +1525,70 @@ class MainWindow(QWidget):
         self._resize_origin = None
         self._apply_edge_cursor(None)
 
-    # ---- 锁定态:鼠标移出窗口隐藏锁头,移入再显示 ----
+
     def enterEvent(self, event):
         super().enterEvent(event)
-        if self._locked:
-            for btn in self._header_icon_btns():
-                btn.setVisible(True)
+        self._leave_timer.stop()
 
+    def _retract(self):
+        if (self._always_on_top or not self.isVisible() or self.isMinimized()
+                or self._dock_origin is not None):
+            return
+        rect = self.frameGeometry()
+        if rect.contains(QCursor.pos()):
+            return
+        if (QApplication.mouseButtons() or QApplication.activePopupWidget()
+                or QApplication.activeModalWidget() or self._dragged_task_id
+                or any(row.stack.currentIndex() == row._EDIT_PAGE
+                       for row in self._active_items.values())):
+            self._leave_timer.start(350)
+            return
+        screen = self.screen().geometry()
+        gaps = (rect.left() - screen.left(), screen.right() - rect.right(),
+                rect.top() - screen.top(), screen.bottom() - rect.bottom())
+        self._dock_edge = gaps.index(min(gaps))
+        self._dock_origin = self.pos()
+        x, y = self.x(), self.y()
+        self._offscreen = (
+            QPoint(screen.left() - self.width(), y), QPoint(screen.right() + 1, y),
+            QPoint(x, screen.top() - self.height()), QPoint(x, screen.bottom() + 1),
+        )[self._dock_edge]
+        self._slide.setEasingCurve(QEasingCurve.InCubic)
+        self._slide.setStartValue(self._dock_origin)
+        self._slide.setEndValue(self._offscreen)
+        self._slide.start()
+
+    def _slide_finished(self):
+        if self._dock_edge is None:
+            self._dock_origin = None
+            return
+        # 隐藏后将窗口移回原屏幕，避免在多显示器上监听错边缘。
+        self.hide()
+        self.move(self._dock_origin)
+        self._dock_timer.start()
+
+    def _check_edge(self):
+        screen = self.screen().geometry()
+        pos = QCursor.pos()
+        if not screen.contains(pos) or self._dock_edge is None:
+            return
+        distances = (pos.x() - screen.left(), screen.right() - pos.x(),
+                     pos.y() - screen.top(), screen.bottom() - pos.y())
+        if distances[self._dock_edge] <= 2:
+            self._dock_timer.stop()
+            self._dock_edge = None
+            self.move(self._offscreen)
+            self.show()
+            self.raise_()
+            self._slide.setStartValue(self._offscreen)
+            self._slide.setEndValue(self._dock_origin)
+            self._slide.setEasingCurve(QEasingCurve.OutCubic)
+            self._slide.start()
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
-        # 锁定时鼠标移出窗口即隐藏图标按钮(移入时 enterEvent 再显示)
-        if self._locked:
-            for btn in self._header_icon_btns():
-                btn.setVisible(False)
+        if not self._always_on_top and self.isVisible() and self._dock_origin is None:
+            self._leave_timer.start(350)
         # 鼠标真正离开窗口且不在缩放中时,复位 resize 光标
         if self._resize_dir is None:
             self._apply_edge_cursor(None)

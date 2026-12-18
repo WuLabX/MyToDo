@@ -218,17 +218,18 @@ def test_add_child_attaches_to_parent(tmp_path):
     assert [t.id for t in store.active_children(parent.id)] == [first.id, second.id]
 
 
-def test_add_child_stops_at_two_levels(tmp_path):
+def test_four_level_limit_and_restore(tmp_path):
     store = TaskStore(tmp_path / "tasks.json")
     parent, first, second = _group(store)
-
-    third = store.add("第三层", parent_id=first.id)   # first 自己已经是子项
-    assert third.parent_id is None
-    assert third.level == 0
-    # 父项也不能被塞到别人下面
-    other = store.add("新顶层")
-    assert store.add("第四层", parent_id=parent.id).parent_id == parent.id
-    assert other.parent_id is None
+    third = store.add("第三层", first.id)
+    fourth = store.add("第四层", third.id)
+    assert store.add("超限", fourth.id).parent_id is None
+    assert fourth.level == 3
+    store.complete(parent.id)
+    store.restore(fourth.id)
+    assert second.completed
+    assert [p.id for p in store.ancestors(fourth)] == [third.id, first.id, parent.id]
+    assert fourth in store.visible_active()
 
 
 def test_add_child_expands_collapsed_parent(tmp_path):
@@ -368,7 +369,7 @@ def test_load_promotes_child_of_completed_parent(tmp_path):
     assert store.get("x").parent_id is None
 
 
-def test_load_drops_third_level(tmp_path):
+def test_load_keeps_third_level(tmp_path):
     path = tmp_path / "tasks.json"
     path.write_text(json.dumps([
         {"id": "a", "text": "一"},
@@ -378,7 +379,7 @@ def test_load_drops_third_level(tmp_path):
 
     store = TaskStore(path)
 
-    assert store.get("c").parent_id is None
+    assert store.get("c").parent_id == "b"
 
 
 def test_apply_tree_layout_derives_parents_from_levels(tmp_path):
@@ -436,19 +437,16 @@ def test_old_json_without_parent_id_still_loads(tmp_path):
     assert store.tasks[0].collapsed is False
 
 
-def test_apply_tree_layout_keeps_parents_at_top_level(tmp_path):
-    """带着子项的行不会被排成子项,否则会冒出第三层。"""
+def test_apply_tree_layout_moves_entire_branch(tmp_path):
     store = TaskStore(tmp_path / "tasks.json")
     parent, first, second = _group(store)
     other = store.add("另一个")
-
     store.apply_tree_layout([
-        (other.id, 0), (parent.id, 1), (first.id, 1), (second.id, 1),
+        (other.id, 0), (parent.id, 1), (first.id, 2), (second.id, 2),
     ])
-
-    assert parent.parent_id is None
-    assert first.parent_id == parent.id
-    assert store.get(first.id).level == 1
+    assert parent.parent_id == other.id
+    assert first.parent_id == second.parent_id == parent.id
+    assert store.get(first.id).level == 2
 
 
 def test_history_child_keeps_parent_link_after_reload(tmp_path):
@@ -548,3 +546,14 @@ def test_restore_many_brings_parent_and_keeps_link(tmp_path):
     assert [t.id for t in store.ordered_active()] == [parent.id, first.id]
     # 兄弟项没被选中,继续留在已完成里
     assert [t.id for t in store.completed_tasks()] == [second.id]
+
+
+def test_malformed_schedule_does_not_drop_task(tmp_path):
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps([
+        {"id": "broken", "text": "keep", "schedule": ["2027-02-29"]},
+        {"id": "ok", "text": "next", "schedule": ["2028-02-29"]},
+    ]), encoding="utf-8")
+    store = TaskStore(path)
+    assert store.get("broken").schedule is None
+    assert store.get("ok").schedule == ["2028-02-29"]

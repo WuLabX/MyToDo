@@ -1,7 +1,7 @@
 ﻿"""单个任务项:圆点(点击完成)+ 文字(右键编辑/删除)+ 行尾加号/折叠箭头。"""
 
 from PySide6.QtWidgets import (
-    QWidget, QHBoxLayout, QLabel, QStackedWidget,
+    QWidget, QBoxLayout, QHBoxLayout, QLabel, QStackedWidget,
     QMenu, QFrame, QPlainTextEdit, QSizePolicy, QApplication,
 )
 from PySide6.QtCore import Signal, Qt, QEvent, QTimer, QPoint, QPointF
@@ -11,7 +11,9 @@ from PySide6.QtGui import (
 )
 
 from .app_settings import Theme
-from .i18n import t
+from .i18n import t, get_language
+from .task_store import MAX_DEPTH
+from .schedule import ScheduleDialog
 
 ZWSP = "​"  # 零宽空格 U+200B,提供 QLabel 任意字符处的断行点
 
@@ -184,7 +186,7 @@ class PlusButton(QWidget):
         super().__init__(parent)
         self.setFixedSize(16, 16)
         self.setFocusPolicy(Qt.NoFocus)
-        self._available = True      # 这一行能不能加子项(子项行/锁定态不能)
+        self._available = True      # 这一行能不能加子项
         self._active = False        # 行被悬停时显形
         self._hovered = False       # 鼠标停在加号本身上(换成高亮色)
         self._color = QColor("#8e9099")
@@ -253,7 +255,25 @@ class PlusButton(QWidget):
         super().mousePressEvent(event)
 
 
+class CalendarButton(PlusButton):
+    def paintEvent(self, event):
+        if not self._active:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(self._accent_color if self._hovered else self._color, 1.3))
+        painter.drawRoundedRect(2, 3, 12, 11, 2, 2)
+        painter.drawLine(2, 7, 14, 7)
+        for x in (5, 11):
+            painter.drawLine(x, 1, x, 5)
+        painter.drawPoint(6, 10)
+        painter.drawPoint(10, 10)
+        painter.end()
+
+
 class TaskItem(QWidget):
+    schedule_changed = Signal()
+
     """一行任务。
 
     - 点圆点 → completed(task_id)
@@ -278,10 +298,9 @@ class TaskItem(QWidget):
     def __init__(self, task):
         super().__init__()
         self.task = task
-        self._locked = False
         self._text_hidden = False  # 隐私模式:展示层用掩码替换任务文本
         self._hovered = False
-        self._level = task.level          # 0 = 顶层,1 = 子项
+        self._level = task.level
         self._has_children = False
         self._collapsed = False
         self._fit_pending = False
@@ -298,6 +317,7 @@ class TaskItem(QWidget):
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self._long_press_timer = QTimer(self)
+        self._long_press_timer.setTimerType(Qt.PreciseTimer)
         self._long_press_timer.setSingleShot(True)
         self._long_press_timer.setInterval(self.LONG_PRESS_MS)
         self._long_press_timer.timeout.connect(self._activate_drag)
@@ -305,7 +325,7 @@ class TaskItem(QWidget):
         lay = QHBoxLayout(self)
         self._layout = lay
         lay.setContentsMargins(12 + self._level * CHILD_INDENT, 7, 12, 7)
-        lay.setSpacing(10)
+        lay.setSpacing(5)
 
         # 圆点:QPainter 手绘正圆
         self.dot = DotButton()
@@ -339,7 +359,20 @@ class TaskItem(QWidget):
 
         self.stack.addWidget(self.label)
         self.stack.setCurrentIndex(self._LABEL_PAGE)
-        lay.addWidget(self.stack, 1)
+        self.content = QHBoxLayout()
+        self.content.setSpacing(4)
+        self.content.addWidget(self.stack, 1)
+        lay.addLayout(self.content, 1)
+
+        self.time_label = QLabel()
+        self.time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.time_label.setTextFormat(Qt.PlainText)
+        self.content.addWidget(self.time_label)
+        self.calendar = CalendarButton()
+        self.calendar.setToolTip("设置时间" if get_language() == "zh" else "Schedule")
+        self.calendar.clicked.connect(self.edit_schedule)
+        lay.addWidget(self.calendar)
+        self.refresh_schedule()
 
         # 新建子项的加号:常驻占位,鼠标停在行上才画出来
         self.plus = PlusButton()
@@ -351,7 +384,23 @@ class TaskItem(QWidget):
         self.chev.clicked.connect(lambda: self.collapse_toggled.emit(self.task.id))
         self.chev.setVisible(False)
         lay.addWidget(self.chev)
-        self._sync_plus()   # 子项建出来就没有下一层,先按初始层级定好占位
+        self._sync_plus()
+
+    def edit_schedule(self):
+        dialog = ScheduleDialog(self.task.schedule, self)
+        if dialog.exec():
+            self.task.schedule = dialog.schedule
+            self.schedule_changed.emit()
+            self.refresh_schedule()
+            self._schedule_fit_height()
+        dialog.deleteLater()
+
+    def refresh_schedule(self):
+        values = [] if self._text_hidden else self.task.schedule or []
+        lines = [v + (":00" if len(v) == 13 else "") for v in values]
+        self.time_label.setText(" –\n".join(v.replace(" ", "\n") for v in lines))
+        self.time_label.setToolTip(" – ".join(lines))
+        self.time_label.setVisible(bool(lines))
 
     # ---- 隐藏文本(隐私模式) ----
     def _display_text(self):
@@ -362,6 +411,7 @@ class TaskItem(QWidget):
 
     def set_text_hidden(self, hidden):
         self._text_hidden = hidden
+        self.refresh_schedule()
         self.label.setText(self._display_text())
         self._schedule_fit_height()
 
@@ -376,7 +426,7 @@ class TaskItem(QWidget):
         缩进只改左边距,子项因此共享父项的行高逻辑;父项加粗让"标题行"
         在一屏任务里能被一眼区分出来。
         """
-        level = 1 if level else 0
+        level = min(MAX_DEPTH - 1, max(0, level))
         has_children = bool(has_children)
         collapsed = bool(collapsed)
         if (
@@ -394,7 +444,7 @@ class TaskItem(QWidget):
             self._layout.setContentsMargins(left, m.top(), m.right(), m.bottom())
         self._apply_label_weight()
         self.chev.set_expanded(not self._collapsed)
-        self.chev.setVisible(self._has_children and not self._locked)
+        self.chev.setVisible(self._has_children)
         self._sync_plus()
         # 缩进、箭头、加号都会改变文字可用宽度,必须重新按宽度算一次行高:
         # 否则"刚变成父项"那一下箭头挤掉 26px,长文本会被裁掉最后一行。
@@ -406,8 +456,9 @@ class TaskItem(QWidget):
         self.set_tree_state(level, self._has_children, self._collapsed)
 
     def _sync_plus(self):
-        """行尾加号:子项行没有下一层,锁定态不可编辑,这两种情况都不占位。"""
-        available = self._level == 0 and not self._locked
+        """行尾加号:到达最大层数时不占位。"""
+        available = self._level < MAX_DEPTH - 1
+        self.calendar.set_active(self._hovered)
         self.plus.set_available(available)
         self.plus.set_active(available and self._hovered)
 
@@ -494,6 +545,10 @@ class TaskItem(QWidget):
         self.dot.set_theme(theme)
         self.chev.set_theme(theme)
         self.plus.set_theme(theme)
+        self.calendar.set_theme(theme)
+        self.time_label.setStyleSheet(
+            f"color: {theme.text_color.name()}; font-size: 10px; background: transparent;"
+        )
         self._apply_label_weight()
         self._schedule_fit_height()
         self.update()
@@ -525,8 +580,6 @@ class TaskItem(QWidget):
 
     def start_edit(self):
         """进入编辑态(右键菜单/新建任务/测试均调用)。"""
-        if self._locked:
-            return
         if self._dragging:
             self._finish_drag_gesture()
         else:
@@ -575,14 +628,31 @@ class TaskItem(QWidget):
         用状态位而非 isVisible() 判断:窗口还没显示时子控件的 isVisible()
         一律为 False,会让行高算少、文本被裁。
         """
-        if self._locked:
-            return 0
         space = self.dot.width() + self._layout.spacing()
         if self._has_children:
             space += self.chev.width() + self._layout.spacing()
-        if self._level == 0:
+        if self._level < MAX_DEPTH - 1:
             space += self.plus.width() + self._layout.spacing()
+        space += self.calendar.width() + self._layout.spacing()
+        if not self.time_label.isHidden():
+            # 窄窗口下把时间放到文字下方靠右，避免挤掉深层清单的文字。
+            margins = self._layout.contentsMargins()
+            available = self.width() - margins.left() - margins.right() - space
+            time_width = self.time_label.sizeHint().width() + self.content.spacing()
+            compact = available - time_width < 64
+            self.content.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+            if not compact:
+                space += time_width
         return space
+
+    def _content_height(self, text_height):
+        if not self.time_label.isHidden():
+            time_height = self.time_label.sizeHint().height()
+            if self.content.direction() == QBoxLayout.TopToBottom:
+                text_height += time_height + self.content.spacing()
+            else:
+                text_height = max(text_height, time_height)
+        return max(self.dot.height(), text_height)
 
     def _fit_label_height(self):
         """展示态按当前宽度换行，避免缩窄窗口时裁掉任务文本。"""
@@ -596,7 +666,7 @@ class TaskItem(QWidget):
             self.label.heightForWidth(text_width),
             self.label.fontMetrics().lineSpacing() + 4,
         )
-        row_h = max(label_h, self.dot.height()) + m.top() + m.bottom()
+        row_h = self._content_height(label_h) + m.top() + m.bottom()
         self.label.setFixedHeight(label_h)
         self.stack.setFixedHeight(label_h)
         self.setFixedHeight(row_h)
@@ -620,7 +690,7 @@ class TaskItem(QWidget):
             text_h + int(document_margin * 2) + chrome_h,
             line_h + int(document_margin * 2) + chrome_h,
         ) + 1
-        row_h = max(new_h, self.dot.height()) + m.top() + m.bottom()
+        row_h = self._content_height(new_h) + m.top() + m.bottom()
         self.edit.setMinimumHeight(new_h)
         self.edit.setMaximumHeight(new_h)
         self.stack.setMinimumHeight(new_h)
@@ -679,7 +749,6 @@ class TaskItem(QWidget):
             if (
                 et == QEvent.MouseButtonPress
                 and event.button() == Qt.LeftButton
-                and not self._locked
                 and self.stack.currentIndex() == self._LABEL_PAGE
             ):
                 self._press_global_pos = event.globalPosition().toPoint()
@@ -714,7 +783,7 @@ class TaskItem(QWidget):
         return super().eventFilter(obj, event)
 
     def _activate_drag(self):
-        if self._press_global_pos is None or self._locked:
+        if self._press_global_pos is None:
             return
         self._dragging = True
         self.label.setCursor(QCursor(Qt.ClosedHandCursor))
@@ -729,16 +798,13 @@ class TaskItem(QWidget):
         was_dragging = self._dragging
         self._dragging = False
         self._cancel_drag_gesture()
-        self.label.setCursor(QCursor(Qt.ArrowCursor if self._locked else Qt.IBeamCursor))
+        self.label.setCursor(QCursor(Qt.IBeamCursor))
         self.update()
         if was_dragging:
             self.drag_finished.emit(self.task.id)
 
     # ---- 右键菜单(仅展示态;编辑态让 QPlainTextEdit 自带菜单处理)----
     def contextMenuEvent(self, event):
-        if self._locked:
-            event.ignore()
-            return
         if self.stack.currentIndex() == self._EDIT_PAGE:
             event.ignore()
             return
@@ -777,19 +843,3 @@ class TaskItem(QWidget):
         elif chosen is act_del:
             self.delete_requested.emit(self.task.id)
         event.accept()
-
-    # ---- 锁定 ----
-    def set_locked(self, locked):
-        if locked and self._dragging:
-            self._finish_drag_gesture()
-        else:
-            self._cancel_drag_gesture()
-        self._locked = locked
-        self.dot.setVisible(not locked)
-        self.chev.setVisible(self._has_children and not locked)
-        self._sync_plus()
-        self.label.setCursor(QCursor(Qt.ArrowCursor if locked else Qt.IBeamCursor))
-        if locked and self.stack.currentIndex() == self._EDIT_PAGE:
-            self._on_editing_finished()  # 提交而非丢弃已输入的文本
-        self._schedule_fit_height()  # 圆点显隐后重算文本宽度与行高
-        self.update()

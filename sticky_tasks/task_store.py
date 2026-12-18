@@ -4,7 +4,7 @@
 
 层级用"扁平存储 + parent_id"表达:任务仍是一条条排在一维数组里,
 父项与子项的先后关系由数组顺序决定(父项后紧跟它的子项)。
-这样既能保住既有的简单存储格式,又能支持一层分组。
+这样既能保住既有的简单存储格式,又能支持多层分组。
 """
 
 from __future__ import annotations
@@ -17,8 +17,26 @@ from pathlib import Path
 
 from .json_io import atomic_write_text
 
-# 最多两层:顶层任务 + 一层子任务。再深在窄便签里排版会挤成一团。
-MAX_DEPTH = 2
+MAX_DEPTH = 4
+
+
+def _read_schedule(values):
+    """坏的时间字段不应导致整条任务丢失或界面无法打开。"""
+    if not isinstance(values, list) or len(values) not in (1, 2):
+        return None
+    formats = {4: "%Y", 7: "%Y-%m", 10: "%Y-%m-%d",
+               13: "%Y-%m-%d %H", 16: "%Y-%m-%d %H:%M"}
+    if not all(isinstance(v, str) for v in values):
+        return None
+    fmt = formats.get(len(values[0]))
+    if not fmt or values[0] > values[-1]:
+        return None
+    try:
+        if all(datetime.strptime(v, fmt).strftime(fmt) == v for v in values):
+            return values
+    except ValueError:
+        pass
+    return None
 
 
 class Task:
@@ -26,7 +44,7 @@ class Task:
 
     def __init__(
         self, id, text, completed=False, created_at=None, completed_at=None,
-        deleted=False, deleted_at=None, parent_id=None, collapsed=False,
+        deleted=False, deleted_at=None, parent_id=None, collapsed=False, schedule=None,
     ):
         self.id = id
         self.text = text
@@ -36,6 +54,8 @@ class Task:
         self.deleted = deleted
         self.deleted_at = deleted_at
         self.parent_id = parent_id or None   # 上级任务 id;None 表示顶层
+        self.schedule = schedule
+        self.level = 0
         self.collapsed = bool(collapsed)     # 是否折叠子项(仅对父项有意义)
 
     def to_dict(self):
@@ -49,6 +69,7 @@ class Task:
             "deleted_at": self.deleted_at,
             "parent_id": self.parent_id,
             "collapsed": self.collapsed,
+            "schedule": self.schedule,
         }
 
     @classmethod
@@ -62,13 +83,9 @@ class Task:
             deleted=d.get("deleted", False),
             deleted_at=d.get("deleted_at"),
             parent_id=d.get("parent_id"),
+            schedule=_read_schedule(d.get("schedule")),
             collapsed=d.get("collapsed", False),
         )
-
-    @property
-    def level(self):
-        """0 = 顶层,1 = 子项。层级由 parent_id 推导,不单独存储。"""
-        return 1 if self.parent_id else 0
 
 
 class TaskStore:
@@ -105,8 +122,19 @@ class TaskStore:
             except (KeyError, TypeError):
                 continue  # 跳过单条坏数据
         self._normalize_tree()
+        self._refresh_levels()
+
+    def _refresh_levels(self):
+        by_id = {t.id: t for t in self.tasks}
+        for task in self.tasks:
+            task.level = 0
+            parent = by_id.get(task.parent_id)
+            while parent is not None and task.level < MAX_DEPTH - 1:
+                task.level += 1
+                parent = by_id.get(parent.parent_id)
 
     def save(self):
+        self._refresh_levels()
         atomic_write_text(
             self.path,
             json.dumps(
@@ -203,9 +231,14 @@ class TaskStore:
             else:
                 tops.append(task)
         ordered = []
+
+        def visit(task):
+            ordered.append(task)
+            for child in by_parent.get(task.id, ()):
+                visit(child)
+
         for top in tops:
-            ordered.append(top)
-            ordered.extend(by_parent.get(top.id, ()))
+            visit(top)
         known = {task.id for task in ordered}
         # 父项不在本次集合里的子项(理论上升级后不会出现):按顶层处理,避免丢行
         ordered.extend(task for task in tasks if task.id not in known)
@@ -219,22 +252,22 @@ class TaskStore:
         """列表中真正可见的活跃任务:折叠父项下的子项被跳过。"""
         visible = []
         for task in self.ordered_active():
-            parent = self.get(task.parent_id) if task.parent_id else None
-            if parent is not None and parent.collapsed:
-                continue
-            visible.append(task)
+            if not any(p.collapsed for p in self.ancestors(task)):
+                visible.append(task)
         return visible
+
+    def ancestors(self, task):
+        seen = {task.id}
+        while task.parent_id:
+            task = self.get(task.parent_id)
+            if task is None or task.id in seen:
+                break
+            seen.add(task.id)
+            yield task
 
     def _depth(self, task):
         """任务在自己的分支里所处的层数(顶层 = 1),带环保护。"""
-        depth = 1
-        seen = {task.id}
-        parent = self.get(task.parent_id) if task.parent_id else None
-        while parent is not None and parent.id not in seen:
-            depth += 1
-            seen.add(parent.id)
-            parent = self.get(parent.parent_id) if parent.parent_id else None
-        return depth
+        return 1 + sum(1 for _ in self.ancestors(task))
 
     def _normalize_tree(self):
         """修正非法父子关系:父项不存在、层级超限、活跃子项挂在不可见的父项下。
@@ -249,7 +282,9 @@ class TaskStore:
             if parent is None or parent is task:
                 task.parent_id = None
                 continue
-            if self._depth(task) > MAX_DEPTH:
+            if self._depth(task) > MAX_DEPTH or any(
+                p.parent_id == task.id for p in self.ancestors(task)
+            ):
                 task.parent_id = None
                 continue
             if self._is_active(task) and not self._is_active(parent):
@@ -274,7 +309,7 @@ class TaskStore:
     def apply_tree_layout(self, rows):
         """按 [(task_id, level)] 重排任务并重设父子关系。
 
-        层级 1 的任务挂到它前面最近的顶层任务下(因此数组顺序即树序)。
+        非顶层任务挂到前面最近的上一级任务下。
         用于拖拽后的整体落盘,避免逐条改父子关系时出现中间态。
         """
         active = {t.id: t for t in self.active_tasks()}
@@ -282,17 +317,13 @@ class TaskStore:
         if len(ordered_ids) != len(active) or set(ordered_ids) != set(active):
             return False
 
-        has_children = {task.parent_id for task in self.active_tasks() if task.parent_id}
         resolved = []
-        last_top = None
+        path = []
         for task_id, level in rows:
-            parent_id = None
-            # 自己带着子项的行不能再变成子项,否则就成了第三层
-            if level >= 1 and last_top is not None and task_id not in has_children:
-                parent_id = last_top
-            if parent_id is None:
-                last_top = task_id
-            resolved.append((active[task_id], parent_id))
+            level = min(max(0, level), len(path), MAX_DEPTH - 1)
+            del path[level:]
+            resolved.append((active[task_id], path[-1] if path else None))
+            path.append(task_id)
 
         # 只剩顶层行的任务不能再假装有子项,否则新子项一进来就"凭空折叠"
         parents = {parent_id for _, parent_id in resolved if parent_id}
@@ -311,7 +342,7 @@ class TaskStore:
     # ---- 变更 ----
     def add(self, text="", parent_id=None):
         parent = self.get(parent_id) if parent_id else None
-        if parent is None or not self._is_active(parent) or parent.parent_id:
+        if parent is None or not self._is_active(parent) or self._depth(parent) >= MAX_DEPTH:
             parent_id = None
         else:
             parent.collapsed = False    # 新子项要能立刻看见
@@ -353,12 +384,11 @@ class TaskStore:
         t = self.get(task_id)
         if t is None or self._is_active(t):
             return t
-        if t.parent_id:
-            parent = self.get(t.parent_id)
-            if parent is not None and not self._is_active(parent):
-                self._restore_tasks([parent])
-                parent.collapsed = False    # 恢复出来的子项得看得见
-        self._restore_tasks([t] + self._same_batch_descendants(t))
+        parents = list(self.ancestors(t))
+        for parent in parents:
+            parent.collapsed = False
+        missing = [p for p in reversed(parents) if not self._is_active(p)]
+        self._restore_tasks(missing + [t] + self._same_batch_descendants(t))
         return t
 
     def _restore_tasks(self, tasks):
@@ -407,8 +437,8 @@ class TaskStore:
         # 子项不能脱离上级:把它的上级也一起恢复,否则只能被提升成顶层
         for task_id in list(ids):
             task = self.get(task_id)
-            if task is not None and task.parent_id:
-                ids.add(task.parent_id)
+            if task is not None:
+                ids.update(p.id for p in self.ancestors(task))
 
         restored = []
         for task in self.tasks:

@@ -148,84 +148,41 @@ def test_persistence_reload_restores_ui(app):
         assert w.footer_btn.text().startswith("已完成  1")
 
 
-def test_lock_hides_controls_and_unlock_restores(app):
-    """锁定后隐藏控件和滚动条，分隔线随文本左移，解锁恢复。"""
-    with tempfile.TemporaryDirectory() as d:
-        store = TaskStore(Path(d) / "tasks.json")
-        for index in range(20):
-            store.add(f"任务 {index}")
-        w = MainWindow(store)
-        w.show()
-        app.processEvents()
-        item = list(w._active_items.values())[0]
-        bar = w.scroll.verticalScrollBar()
-        unlocked_separator_left = item._separator_left()
-        assert item.dot.isVisible()
-        assert bar.isVisible()
-        assert w.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded
-
-        w.set_locked(True)
-        app.processEvents()
-        assert not item.dot.isVisible()
-        assert item._separator_left() == item.stack.geometry().left()
-        assert item._separator_left() < unlocked_separator_left
-        stack_left = item.stack.mapTo(w, QPoint()).x()
-        stack_right = stack_left + item.stack.width()
-        assert stack_left == w.width() - stack_right
-        assert not w._inline_add_btn.isVisible()
-        assert w.header.lock_btn.isVisible()
-        assert w.header.lock_btn._locked
-        assert not w.footer_btn.isVisible()
-        assert not bar.isVisible()
-        assert w.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
-
-        w.unlock()
-        app.processEvents()
-        assert item.dot.isVisible()
-        assert w.header.lock_btn.isVisible()
-        assert not w.header.lock_btn._locked
-        assert bar.isVisible()
-        assert w.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded
-
-
-def test_click_lock_icon_toggles_lock_and_unlock(app):
-    """回归:点击右上锁头图标可锁定,再点一次立即解锁并恢复全部控件。
-
-    用 QTest.mouseClick 真实走一遍事件管线(含窗口 eventFilter),
-    防止锁头点击被边缘缩放逻辑吞掉、或解锁后控件可见性不刷新。
-    """
-    with tempfile.TemporaryDirectory() as d:
-        store = TaskStore(Path(d) / "tasks.json")
-        store.add("任务一")
-        w = MainWindow(store)
-        w.show()
-        app.processEvents()
-        item = list(w._active_items.values())[0]
-
-        QTest.mouseClick(w.header.lock_btn, Qt.LeftButton, pos=QPoint(14, 14))
-        app.processEvents()
-        assert w._locked
-        assert not item.dot.isVisible()
-        assert not w._inline_add_btn.isVisible()
-        assert not w.footer_btn.isVisible()
-
-        QTest.mouseClick(w.header.lock_btn, Qt.LeftButton, pos=QPoint(14, 14))
-        app.processEvents()
-        assert not w._locked
-        assert item.dot.isVisible()
-        assert w._inline_add_btn.isVisible()
-        assert w.footer_btn.isVisible()
+def test_pin_prevents_retraction_and_edge_wakes(app, tmp_path, monkeypatch):
+    from sticky_tasks import main_window
+    store, w, *_ = _tree_window(tmp_path)
+    screen = w.screen().geometry()
+    w.move(screen.left() + 1, screen.top() + 60)
+    pos = screen.bottomRight()
+    monkeypatch.setattr(main_window.QCursor, "pos", lambda: pos)
+    w.set_always_on_top(True)
+    w._retract()
+    assert w.isVisible()
+    w.set_always_on_top(False)
+    origin = w.pos()
+    w._retract()
+    QTest.qWait(220)
+    assert not w.isVisible() and w._dock_timer.isActive()
+    w._check_edge()
+    assert not w.isVisible()
+    pos = screen.topLeft()
+    w._check_edge()
+    QTest.qWait(220)
+    assert w.isVisible() and not w._dock_timer.isActive()
+    assert w.pos() == origin
+    w.hide()
 
 
 def test_macos_style_header_structure(app):
-    """标题栏保留标语与锁头图标、底部保留行内加号。"""
+    """标题栏保留标语与图钉、底部保留行内加号。"""
     with tempfile.TemporaryDirectory() as d:
         store = TaskStore(Path(d) / "tasks.json")
         w = MainWindow(store)
 
         assert w.header.title_label.text() == "JUST DO IT."
         assert w.header.height() == 40
-        assert w.header.lock_btn.width() == 28
+        assert not hasattr(w.header, "lock_btn")
+        assert w.header.pin_btn.width() == 28
         assert w._inline_add_btn.height() == 36
         assert "font-size: 20px" in w.container.styleSheet()
 
@@ -637,7 +594,7 @@ def test_font_settings_apply_and_flush_on_immediate_close(app):
         assert loaded.font_size == 16
 
 
-def test_double_click_task_text_starts_edit_unless_locked(app):
+def test_double_click_task_text_starts_edit(app):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         store = TaskStore(root / "tasks.json")
@@ -656,13 +613,9 @@ def test_double_click_task_text_starts_edit_unless_locked(app):
         assert item.stack.currentIndex() == item._EDIT_PAGE
 
         item._exit_edit()
-        w.set_locked(True)
-        QTest.mouseDClick(item.label, Qt.LeftButton)
-        app.processEvents()
-        assert item.stack.currentIndex() == item._LABEL_PAGE
 
 
-def test_keyboard_shortcuts_create_and_toggle_lock(app):
+def test_keyboard_shortcuts_create_without_lock(app):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         store = TaskStore(root / "tasks.json")
@@ -680,10 +633,10 @@ def test_keyboard_shortcuts_create_and_toggle_lock(app):
 
         QTest.keyClick(w, Qt.Key_L, Qt.ControlModifier)
         app.processEvents()
-        assert w._locked
+        assert not hasattr(w, "_locked")
         QTest.keyClick(w, Qt.Key_N, Qt.ControlModifier)
         app.processEvents()
-        assert len(store.active_tasks()) == 1
+        assert len(store.active_tasks()) == 2
 
 
 def test_deleted_task_can_be_restored_from_history_window(app):
@@ -1072,8 +1025,8 @@ def test_header_menu_contains_quit_and_minimize(app, monkeypatch):
     assert captured["actions"][-2:] == ["退出", "最小化"]
 
 
-def test_locked_header_right_click_is_ignored(app, monkeypatch):
-    """锁定态下右键顶部栏不弹菜单。"""
+def test_header_right_click_shows_menu(app, monkeypatch):
+    """右键顶部栏弹出菜单。"""
     from sticky_tasks import main_window as mw
     from PySide6.QtGui import QContextMenuEvent
 
@@ -1094,12 +1047,11 @@ def test_locked_header_right_click_is_ignored(app, monkeypatch):
     with tempfile.TemporaryDirectory() as d:
         store = TaskStore(Path(d) / "tasks.json")
         w = MainWindow(store, settings_path=Path(d) / "settings.json")
-        w.set_locked(True)
         ev = QContextMenuEvent(
             QContextMenuEvent.Reason.Mouse, QPoint(5, 5), QPoint(5, 5),
         )
         w.header.contextMenuEvent(ev)
-    assert "shown" not in captured
+    assert captured["shown"]
 
 
 # ---- 托盘常驻 / 单实例唤醒 ----
@@ -1181,7 +1133,7 @@ def test_instance_channel_wakes_existing_instance(app, tmp_path):
         app.processEvents()
     assert hits == [1]
 
-# ---- 两层树:子项 / 折叠 / 级联完成 / 拖拽换组 ----
+# ---- 多层树:子项 / 折叠 / 级联完成 / 拖拽换组 ----
 
 def _tree_window(root):
     store = TaskStore(root / "tasks.json")
@@ -1246,22 +1198,21 @@ def test_plus_button_expands_collapsed_parent(app):
         assert w._active_items[added[0].id].isVisible() is True
 
 
-def test_plus_button_hidden_for_children_and_when_locked(app):
-    with tempfile.TemporaryDirectory() as d:
-        store, w, parent, child, other = _tree_window(Path(d))
-
-        # 子项不能再往下建一层
-        assert w._active_items[child.id].plus.isVisible() is False
-        assert w._active_items[other.id].plus.isVisible() is True
-
-        w.set_locked(True)
-        app.processEvents()
-        assert w._active_items[other.id].plus.isVisible() is False
-        assert w._active_items[parent.id].chev.isVisible() is False
-        w.set_locked(False)
-        app.processEvents()
-        assert w._active_items[other.id].plus.isVisible() is True
-        assert w._active_items[parent.id].chev.isVisible() is True
+def test_four_levels_and_collapsed_descendants(app, tmp_path):
+    store, w, parent, child, other = _tree_window(tmp_path)
+    third = store.add("第三层", child.id)
+    fourth = store.add("第四层", third.id)
+    w._sync_tree()
+    for level, task in enumerate((parent, child, third, fourth)):
+        item = w._active_items[task.id]
+        assert item.level == level
+        assert item.plus.isVisible() == (level < 3)
+        assert item.calendar.isVisible()
+    w.on_toggle_collapse(child.id)
+    assert not w._active_items[fourth.id].isVisible()
+    w.on_toggle_collapse(child.id)
+    assert w._active_items[fourth.id].isVisible()
+    w.hide()
 
 
 def test_collapse_hides_child_rows_and_persists(app):
@@ -1907,3 +1858,72 @@ def test_deleting_empty_parent_keeps_child_in_history(app):
         assert store.get(child.id).deleted is True
         assert store.get(parent.id).deleted is True
         w.close()
+
+
+@pytest.mark.parametrize("index,value", list(enumerate([
+    "2028", "2028-04", "2028-04-09", "2028-04-09 12", "2028-04-09 12:35",
+])))
+def test_schedule_precision_round_trip(app, index, value):
+    from sticky_tasks.schedule import ScheduleDialog
+    dialog = ScheduleDialog([value])
+    assert dialog.precision.currentIndex() == index
+    dialog.accept()
+    assert dialog.schedule == [value]
+
+
+def test_calendar_range_privacy_and_clear(app, tmp_path, monkeypatch):
+    from sticky_tasks.schedule import ScheduleDialog
+    from PySide6.QtCore import QDateTime
+    store, w, parent, child, other = _tree_window(tmp_path)
+    item = w._active_items[child.id]
+    assert not item.calendar._active
+    item.enterEvent(QEnterEvent(QPointF(), QPointF(), QPointF()))
+    assert item.calendar._active and item.plus._active
+
+    def choose(dialog):
+        dialog.precision.setCurrentIndex(4)
+        dialog.interval.setChecked(True)
+        start = QDateTime.fromString("2031-05-31 23:30", "yyyy-MM-dd HH:mm")
+        dialog.start.setDateTime(start)
+        dialog.end.setDateTime(start.addSecs(-60))
+        dialog.accept()
+        assert not dialog.result()
+        dialog.end.setDateTime(start.addSecs(3600))
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(ScheduleDialog, "exec", choose)
+    QTest.mouseClick(item.calendar, Qt.LeftButton)
+    assert TaskStore(store.path).get(child.id).schedule == ["2031-05-31 23:30", "2031-06-01 00:30"]
+    assert "23:30" in item.time_label.text()
+    w.set_text_hidden(True)
+    assert item.time_label.isHidden()
+    w.set_text_hidden(False)
+    monkeypatch.setattr(ScheduleDialog, "exec", lambda d: d.clear() or d.result())
+    item.edit_schedule()
+    assert TaskStore(store.path).get(child.id).schedule is None
+    w.hide()
+
+
+def test_long_press_moves_collapsed_subtree_and_persists(app, tmp_path):
+    store, w, parent, child, other = _tree_window(tmp_path)
+    third = store.add("第三层", child.id)
+    fourth = store.add("第四层", third.id)
+    target = store.add("目标", other.id)
+    w.on_toggle_collapse(child.id)
+    app.processEvents()
+    row = w._active_items[child.id]
+    label = row.label
+    assert not w._active_items[fourth.id].isVisible()
+    QTest.mousePress(label, Qt.LeftButton)
+    QTest.qWait(row.LONG_PRESS_MS + 60)
+    assert row._dragging
+    destination = w._active_items[target.id].mapToGlobal(QPoint(20, 3))
+    w._on_task_drag_moved(child.id, destination)
+    QTest.mouseRelease(label, Qt.LeftButton)
+    saved = TaskStore(store.path)
+    assert [p.id for p in saved.ancestors(saved.get(fourth.id))] == [
+        third.id, child.id, other.id,
+    ]
+    assert [t.id for t in saved.visible_active()] == [parent.id, other.id, child.id, target.id]
+    w.hide()
