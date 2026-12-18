@@ -9,9 +9,9 @@
 ; 发新版时只改 MyAppVersion;AppId 是升级/卸载的注册表标识,永远不要改。
 
 #define MyAppName "MyToDo"
-#define MyAppVersion "1.3.0"
-#define MyAppPublisher "JinmyYang"
-#define MyAppURL "https://jinmyyang.github.io/MyToDo/"
+#define MyAppVersion "1.4.0"
+#define MyAppPublisher "WuLabX"
+#define MyAppURL "https://github.com/WuLabX/MyToDo"
 
 [Setup]
 AppId={{B7F4C9D2-5A1E-4E8C-9F3B-6D0A2C8E1F47}
@@ -39,7 +39,7 @@ Name: "chinesesimplified"; MessagesFile: "installer\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 ; PyInstaller onedir 产物整目录安装

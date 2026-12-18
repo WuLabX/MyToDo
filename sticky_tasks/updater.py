@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 
 # ---- GitHub 仓库(检查更新的数据来源)----
-REPO_OWNER = "JinmyYang"
+REPO_OWNER = "WuLabX"
 REPO_REPO = "MyToDo"
 
 API_TIMEOUT = 8  # 秒

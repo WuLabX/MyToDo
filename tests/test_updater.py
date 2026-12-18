@@ -51,7 +51,7 @@ def test_check_update_without_repo_config_raises(monkeypatch):
 
 def test_repo_config_points_to_release_repo():
     """发布版必须已配置真实仓库,否则用户无法检查更新。"""
-    assert updater.REPO_OWNER == "JinmyYang"
+    assert updater.REPO_OWNER == "WuLabX"
     assert updater.REPO_REPO == "MyToDo"
 
 

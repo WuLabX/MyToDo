@@ -76,8 +76,8 @@
     <h1>MyToDo</h1>
     <p class="tagline">半透明无边框的桌面任务便签，让待办事项安静地留在桌面上。</p>
     <div class="actions">
-      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/JinmyYang/MyToDo/releases/download/v1.3.0/MyToDo-Setup-v1.3.0.exe">下载 Windows 版</a>
-      <a class="btn btn-ghost" href="https://github.com/JinmyYang/MyToDo">GitHub 仓库</a>
+      <a class="btn btn-primary" id="downloadBtn" href="https://github.com/WuLabX/MyToDo/releases/download/v1.4.0/MyToDo-Setup-v1.4.0.exe">下载 Windows 版</a>
+      <a class="btn btn-ghost" href="https://github.com/WuLabX/MyToDo">GitHub 仓库</a>
     </div>
     <p class="version">Windows 10 / 11 · 一键安装 · 无需注册登录 · 完全本地运行</p>
   </header>
@@ -152,7 +152,7 @@
   </section>
 
   <footer>
-    MyToDo · 开源免费 · <a href="https://github.com/JinmyYang/MyToDo">GitHub</a> · <a href="https://github.com/JinmyYang/MyToDo/releases">全部版本</a>
+    MyToDo · 开源免费 · <a href="https://github.com/WuLabX/MyToDo">GitHub</a> · <a href="https://github.com/WuLabX/MyToDo/releases">全部版本</a>
   </footer>
 
 </div>
@@ -161,7 +161,7 @@
   // 按钮默认就是当前版本安装包的直链,点一下直接下载,不依赖任何接口。
   // 接口可用时再升级成「最新版本」的附件;被限流(403)或断网就保持默认直链,
   // 不会像以前那样退回发布页。发新版时记得改上面 href 里的版本号。
-  fetch("https://api.github.com/repos/JinmyYang/MyToDo/releases/latest")
+  fetch("https://api.github.com/repos/WuLabX/MyToDo/releases/latest")
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
       if (!data || !data.assets) return;

@@ -1,15 +1,15 @@
 # MyToDo —— 桌面任务便签
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/JinmyYang/MyToDo/blob/master/LICENSE)
-[![Release](https://img.shields.io/github/v/release/JinmyYang/MyToDo)](https://github.com/JinmyYang/MyToDo/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/JinmyYang/MyToDo/total)](https://github.com/JinmyYang/MyToDo/releases)
-[![Stars](https://img.shields.io/github/stars/JinmyYang/MyToDo)](https://github.com/JinmyYang/MyToDo/stargazers)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/WuLabX/MyToDo/blob/master/LICENSE)
+[![Release](https://img.shields.io/github/v/release/WuLabX/MyToDo)](https://github.com/WuLabX/MyToDo/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/WuLabX/MyToDo/total)](https://github.com/WuLabX/MyToDo/releases)
+[![Stars](https://img.shields.io/github/stars/WuLabX/MyToDo)](https://github.com/WuLabX/MyToDo/stargazers)
 
 一个本地运行的 Windows 桌面任务便签软件,半透明无边框地显示在桌面上,能看到壁纸,类似精简版 Microsoft To Do。
 
-**🌐 官网**：https://jinmyyang.github.io/MyToDo/
+**🌐 官网**：https://github.com/WuLabX/MyToDo
 
-**⬇️ [下载 Windows 版](https://github.com/JinmyYang/MyToDo/releases/latest)**（进入发布页后下载 `MyToDo-Setup-v*.exe` 安装包，按向导安装）
+**⬇️ [下载 Windows 版](https://github.com/WuLabX/MyToDo/releases/latest)**（进入发布页后下载 `MyToDo-Setup-v*.exe` 安装包，按向导安装）
 
 ## 功能
 
@@ -56,7 +56,7 @@ python main.py
 
 ## 使用
 
-1. [下载 Windows 版](https://github.com/JinmyYang/MyToDo/releases/latest) 的 `MyToDo-Setup-v*.exe` 安装包
+1. [下载 Windows 版](https://github.com/WuLabX/MyToDo/releases/latest) 的 `MyToDo-Setup-v*.exe` 安装包
 2. 双击安装包按向导安装（仅当前用户，不需要管理员权限）
 3. 从开始菜单或桌面快捷方式启动，任务数据保存在 `%APPDATA%\MyToDo`
 4. 软件内「设置 → 检查更新」可一键更新；卸载走 Windows「设置 → 应用」或安装目录下的 `unins000.exe`，卸载时可选是否删除数据
@@ -137,4 +137,4 @@ MyToDo/
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 JinmyYang
+[MIT](LICENSE) © 2026 WuLabX
