@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
     QWidget, QBoxLayout, QHBoxLayout, QLabel, QStackedWidget,
     QMenu, QFrame, QPlainTextEdit, QSizePolicy, QApplication,
 )
-from PySide6.QtCore import Signal, Qt, QEvent, QTimer, QPoint, QPointF
+from PySide6.QtCore import Signal, QSize, Qt, QEvent, QTimer, QPoint, QPointF
 from PySide6.QtGui import (
     QCursor, QTextCursor, QTextLayout, QTextOption, QPainter, QColor, QPen,
     QFont,
@@ -390,19 +390,26 @@ class TaskItem(QWidget):
 
     def edit_schedule(self):
         dialog = ScheduleDialog(self.task.schedule, self)
+        dialog.preview.connect(self._display_schedule)
         if dialog.exec():
             self.task.schedule = dialog.schedule
             self.schedule_changed.emit()
-            self.refresh_schedule()
-            self._schedule_fit_height()
+        self.refresh_schedule()
         dialog.deleteLater()
 
     def refresh_schedule(self):
-        values = [] if self._text_hidden else self.task.schedule or []
+        self._display_schedule(self.task.schedule or [])
+
+    def _display_schedule(self, values):
+        if self._text_hidden:
+            values = []
         lines = [v + (":00" if len(v) == 13 else "") for v in values]
         self.time_label.setText(" –\n".join(v.replace(" ", "\n") for v in lines))
         self.time_label.setToolTip(" – ".join(lines))
         self.time_label.setVisible(bool(lines))
+        self.time_label.setMinimumSize(self.time_label.sizeHint() if lines else QSize(0, 0))
+        self._layout.invalidate()
+        self._schedule_fit_height()
 
     # ---- 隐藏文本(隐私模式) ----
     def _display_text(self):

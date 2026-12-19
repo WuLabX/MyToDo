@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QScrollArea, QFrame,
-    QApplication, QMenu, QGraphicsOpacityEffect, QAbstractButton,
+    QApplication, QMenu, QGraphicsOpacityEffect, QGraphicsDropShadowEffect, QAbstractButton,
 )
 from PySide6.QtCore import (
     Qt, QEvent, QSize, QPoint, QPointF, Signal, QRectF, QPropertyAnimation, QEasingCurve,
@@ -20,7 +20,7 @@ from PySide6.QtGui import (
 from . import APP_NAME
 from .i18n import t
 from .task_store import TaskStore, MAX_DEPTH
-from .task_item import TaskItem
+from .task_item import TaskItem, CHILD_INDENT
 from .completed_panel import CompletedPanel
 from .app_paths import SETTINGS_FILE
 from .app_settings import AppSettings, Theme
@@ -380,7 +380,7 @@ class MainWindow(QWidget):
         QApplication.instance().aboutToQuit.connect(self._save_settings_on_quit)
         self._dragged_task_id = None
         self._task_drag_global_pos = None
-        self._task_drag_order_changed = False
+        self._drop_target = None
         self._fade_pixmap = None   # 边缘羽化缓存,避免每次重绘都画 14 层矢量图形
         self._fade_key = None
         self._task_drag_scroll_timer = QTimer(self)
@@ -807,14 +807,53 @@ class MainWindow(QWidget):
             return
         self._dragged_task_id = task_id
         self._task_drag_global_pos = global_pos
-        self._task_drag_order_changed = False
+        row = self._active_items[task_id]
+        viewport = self.scroll.viewport()
+        self._drag_offset = row.mapFromGlobal(global_pos).y()
+        self._drop_target = None
+        self._drag_card = QLabel(viewport)
+        self._drag_card.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._drag_card.setStyleSheet(
+            f"background: {self.theme.bg_color.name()}; border-radius: 8px;"
+        )
+        # 只渲染任务内容，避免系统的白色窗口底色盖住主题背景。
+        scale = row.devicePixelRatioF()
+        snapshot = QPixmap(row.size() * scale)
+        snapshot.setDevicePixelRatio(scale)
+        snapshot.fill(Qt.transparent)
+        row.render(snapshot, QPoint(), renderFlags=QWidget.DrawChildren)
+        self._drag_card.setPixmap(snapshot)
+        self._drag_card.resize(row.width() - 8, row.height())
+        self._drag_card.setScaledContents(True)
+        shadow = QGraphicsDropShadowEffect(self._drag_card)
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(0, 0, 0, 150))
+        self._drag_card.setGraphicsEffect(shadow)
+        self._drop_line = QFrame(viewport)
+        self._drop_line.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._drop_line.setStyleSheet(
+            f"background: {self.theme.accent_color.name()}; border-radius: 1px;"
+        )
+        for member in self._dragged_block():
+            if member.isVisible():
+                dim = QGraphicsOpacityEffect(member)
+                dim.setOpacity(0.22)
+                member.setGraphicsEffect(dim)
+        self._move_card(global_pos)
+        self._drag_card.show()
         self._task_drag_scroll_timer.start()
+
+    def _move_card(self, global_pos):
+        viewport = self.scroll.viewport()
+        y = viewport.mapFromGlobal(global_pos).y() - self._drag_offset - 5
+        self._drag_card.move(4, max(0, min(y, viewport.height() - self._drag_card.height())))
 
     def _on_task_drag_moved(self, task_id, global_pos):
         if task_id != self._dragged_task_id:
             return
         self._task_drag_global_pos = global_pos
-        self._reorder_dragged_task(global_pos)
+        self._preview_drop(global_pos)
 
     def _dragged_block(self):
         """被拖拽的行连同它的子行:折叠时子行也得跟着走,否则结构会散。"""
@@ -829,9 +868,6 @@ class MainWindow(QWidget):
             if item is not None:
                 block.append(item)
         return block
-
-    def _drag_signature(self):
-        return [(item.task.id, item.level) for item in self._ordered_task_items()]
 
     def _drop_slot(self, items, block, pointer_y):
         """算出插入位置:(插到哪一行之前, 新层级);None 表示插到末尾。
@@ -861,37 +897,41 @@ class MainWindow(QWidget):
                               if row.level == level)
         return anchor, level
 
-    def _reorder_dragged_task(self, global_pos):
+    def _preview_drop(self, global_pos):
+        self._move_card(global_pos)
         block = self._dragged_block()
-        if not block:
-            return
-        dragged = block[0]
         items = self._ordered_task_items()
-        if dragged not in items:
+        y = self.list_widget.mapFromGlobal(global_pos).y()
+        if any(row.isVisible() and row.geometry().top() <= y <= row.geometry().bottom()
+               for row in block):
+            self._drop_target = None
+            self._drop_line.hide()
             return
-
-        before = self._drag_signature()
-        pointer_y = self.list_widget.mapFromGlobal(global_pos).y()
-        anchor, level = self._drop_slot(items, block, pointer_y)
-
-        for widget in block:
-            self.list_layout.removeWidget(widget)
-        if anchor is not None:
-            insert_at = self.list_layout.indexOf(anchor)
+        anchor, level = self._drop_slot(items, block, y)
+        self._drop_target = (anchor, level)
+        viewport = self.scroll.viewport()
+        target = anchor or self._inline_add_btn
+        top = target.mapTo(viewport, QPoint()).y()
+        left = 12 + CHILD_INDENT * level
+        # 将悬浮条放在落点上方（顶端空间不足时放下方），让插入线始终可见。
+        card = self._drag_card
+        if top - card.height() >= 6:
+            card.move(4, min(card.y(), top - card.height() - 6))
         else:
-            insert_at = self.list_layout.indexOf(self._inline_add_btn)
-        if insert_at < 0:
-            insert_at = max(0, self.list_layout.count() - 1)
-        for offset, widget in enumerate(block):
-            self.list_layout.insertWidget(insert_at + offset, widget)
-        self.list_layout.activate()
-        shift = level - dragged.level
-        for row in block:
-            row.set_level(row.level + shift)
-        # 标志必须"一旦变过就保持":真实拖动是一小步一小步移动的,最后几步
-        # 往往不改变顺序,若每次都覆盖成 False,松手时就会丢掉整次拖动。
-        if self._drag_signature() != before:
-            self._task_drag_order_changed = True
+            card.move(4, max(card.y(), top + 6))
+        self._drop_line.setGeometry(left, max(0, top - 1), viewport.width() - left - 12, 3)
+        self._drop_line.show()
+        self._drop_line.raise_()
+
+    def _commit_drop(self):
+        anchor, level = self._drop_target
+        block = self._dragged_block()
+        remaining = [row for row in self._ordered_task_items() if row not in block]
+        index = remaining.index(anchor) if anchor else len(remaining)
+        rows = [(row.task.id, row.level) for row in remaining]
+        shift = level - block[0].level
+        rows[index:index] = [(row.task.id, row.level + shift) for row in block]
+        self.store.apply_tree_layout(rows)
 
     def _auto_scroll_task_drag(self):
         if self._dragged_task_id is None or self._task_drag_global_pos is None:
@@ -911,18 +951,23 @@ class MainWindow(QWidget):
         old_value = bar.value()
         bar.setValue(old_value + delta)
         if bar.value() != old_value:
-            self._reorder_dragged_task(self._task_drag_global_pos)
+            self._preview_drop(self._task_drag_global_pos)
 
     def _on_task_drag_finished(self, task_id):
         if task_id != self._dragged_task_id:
             return
         self._task_drag_scroll_timer.stop()
-        if self._task_drag_order_changed:
-            rows = [(item.task.id, item.level) for item in self._ordered_task_items()]
-            self.store.apply_tree_layout(rows)
+        self._drag_card.hide()
+        self._drop_line.hide()
+        self._drag_card.deleteLater()
+        self._drop_line.deleteLater()
+        for row in self._dragged_block():
+            row.setGraphicsEffect(None)
+        if self._drop_target is not None:
+            self._commit_drop()
         self._dragged_task_id = None
         self._task_drag_global_pos = None
-        self._task_drag_order_changed = False
+        self._drop_target = None
         self._sync_tree()
 
     def on_delete(self, task_id, permanent=False):

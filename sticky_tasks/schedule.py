@@ -1,5 +1,5 @@
 """Local calendar values are stored as one or two ISO strings at the selected precision."""
-from PySide6.QtCore import QDateTime, QLocale
+from PySide6.QtCore import QDateTime, QLocale, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFormLayout, QLabel,
@@ -10,11 +10,23 @@ FORMATS = ("yyyy", "yyyy-MM", "yyyy-MM-dd", "yyyy-MM-dd HH", "yyyy-MM-dd HH:mm")
 
 
 class ScheduleDialog(QDialog):
+    preview = Signal(list)
+
     def __init__(self, schedule, parent=None):
         super().__init__(parent)
         zh = get_language() == "zh"
         self.setWindowTitle("清单时间" if zh else "Schedule")
-        self.setStyleSheet("QLabel {color: palette(window-text); font-size: 13px;}")
+        self.setStyleSheet("""
+            QLabel {color: palette(window-text); font-size: 13px;}
+            QPushButton {
+                background: palette(button); color: palette(button-text);
+                border: 1px solid palette(mid); border-radius: 5px;
+                padding: 6px 12px; min-width: 42px;
+            }
+            QPushButton:hover {border-color: #3974cb;}
+            QPushButton#saveSchedule {background: #2266c6; color: white; border-color: #2266c6;}
+            QPushButton:pressed {background: #174c96; color: white;}
+        """)
         self.setLocale(QLocale("zh_CN" if zh else "en_US"))
         layout = QFormLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
@@ -36,7 +48,12 @@ class ScheduleDialog(QDialog):
         buttons = QDialogButtonBox()
         buttons.addButton("清除" if zh else "Clear", QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(self.clear)
         buttons.addButton("取消" if zh else "Cancel", QDialogButtonBox.ButtonRole.RejectRole)
-        buttons.addButton("保存" if zh else "Save", QDialogButtonBox.ButtonRole.AcceptRole).setDefault(True)
+        self.save_button = buttons.addButton("保存" if zh else "Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.save_button.setObjectName("saveSchedule")
+        for button in buttons.buttons():
+            button.setAutoDefault(False)
+        self.save_button.setDefault(True)
+        self.start.setFocus()
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
@@ -53,6 +70,15 @@ class ScheduleDialog(QDialog):
         self.start.dateTimeChanged.connect(self.advance_end)
         self.update_format()
         self.advance_end()
+        for signal in (self.start.dateTimeChanged, self.end.dateTimeChanged,
+                       self.interval.toggled, self.precision.currentIndexChanged):
+            signal.connect(self._preview)
+
+    def _preview(self):
+        values = self._values()
+        self.error.setVisible(values[-1] < values[0])
+        if values[-1] >= values[0]:
+            self.preview.emit(values)
 
     def advance_end(self):
         if self.start.dateTime() > self.end.dateTime():
@@ -70,13 +96,19 @@ class ScheduleDialog(QDialog):
         self.schedule = None
         super().accept()
 
-    def accept(self):
+    def _values(self):
         fmt = FORMATS[self.precision.currentIndex()]
         values = [self.start.dateTime().toString(fmt)]
         if self.interval.isChecked():
             values.append(self.end.dateTime().toString(fmt))
-            if values[1] < values[0]:
-                self.error.show()
-                return
+        return values
+
+    def accept(self):
+        self.start.interpretText()
+        self.end.interpretText()
+        values = self._values()
+        if values[-1] < values[0]:
+            self.error.show()
+            return
         self.schedule = values
         super().accept()

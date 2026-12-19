@@ -368,7 +368,9 @@ def test_long_press_drag_reorders_tasks_and_persists(app):
         )
         assert item.eventFilter(item.label, move) is True
         app.processEvents()
-        assert [row.task.id for row in w._ordered_task_items()] == [second.id, third.id, first.id]
+        assert [row.task.id for row in w._ordered_task_items()] == [first.id, second.id, third.id]
+        assert w._drag_card.isVisible() and w._drop_line.isVisible()
+        assert not w._drag_card.pixmap().isNull()
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
@@ -1307,7 +1309,8 @@ def test_drag_into_group_changes_parent(app):
         )
         assert dragged.eventFilter(dragged.label, move) is True
         app.processEvents()
-        assert dragged.level == 1
+        assert w._drop_target == (target, 1)
+        assert dragged.level == 0
 
         release = QMouseEvent(
             QEvent.MouseButtonRelease,
@@ -1967,3 +1970,41 @@ def test_row_drag_and_edit_cursors(app, tmp_path):
     QTest.mouseDClick(row.label, Qt.LeftButton)
     assert row.edit.viewport().cursor().shape() == Qt.IBeamCursor
     w.hide()
+
+
+def test_schedule_dialog_preview_save_cancel_and_reopen(app, tmp_path):
+    from PySide6.QtCore import QDate, QTimer
+    from sticky_tasks.schedule import ScheduleDialog
+
+    store, w, parent, child, other = _tree_window(tmp_path)
+    w.resize(280, 480)
+    row = w._active_items[child.id]
+    previews = []
+
+    def choose():
+        dialog = app.activeModalWidget()
+        if not isinstance(dialog, ScheduleDialog):
+            return
+        dialog.start.setDate(QDate(2032, 2, day))
+        previews.append((row.time_label.text(), dialog.save_button.isDefault()))
+        if day == 20:
+            QTest.mouseClick(dialog.save_button, Qt.LeftButton)
+        else:
+            QTest.keyClick(dialog, Qt.Key_Escape if day == 21 else Qt.Key_Return)
+
+    for day in (20, 21, 22):
+        QTimer.singleShot(20, choose)
+        QTest.mouseClick(row.calendar, Qt.LeftButton)
+        app.processEvents()
+        expected = "2032-02-22" if day == 22 else "2032-02-20"
+        assert previews[-1] == (f"2032-02-{day}", True)
+        assert row.time_label.isVisible() and row.time_label.text() == expected
+        assert row.time_label.width() >= row.time_label.sizeHint().width()
+        assert TaskStore(store.path).get(child.id).schedule == [expected]
+    w.hide()
+    reopened = MainWindow(TaskStore(store.path), settings_path=tmp_path / "settings.json")
+    reopened.show()
+    app.processEvents()
+    label = reopened._active_items[child.id].time_label
+    assert label.isVisible() and label.text() == "2032-02-22"
+    reopened.hide()
